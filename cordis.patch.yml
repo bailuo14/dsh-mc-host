@@ -1,0 +1,7 @@
+- insert:
+    - id: mc-starlight-bridge
+      name: dsh-mc-host
+      config:
+        enabled: true
+        endpoint: http://127.0.0.1:29116
+        timeoutMs: 3000
