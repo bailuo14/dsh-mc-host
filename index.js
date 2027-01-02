@@ -60,7 +60,7 @@ export function apply(ctx, config = {}) {
 
   ctx.tools.register(tool(
     'mc_act',
-    '操控 MC 里她本人按键。seq 为字母序列，数字是秒数（默认 1 秒，最长 10 秒）：w/s/a/d 前后左右，space 跳/上浮，shift 潜行，r 疾跑，left/right 左右转视角，up/down 抬头/低头，use 右键交互，mine 左键挖掘/攻击，f 跟随玩家，x 停下。用 + 组合同时按住，如 "w+space3"（边游边前推）、"w+r2"。"hold <物品名>" 把任意物品从全背包换到手上（如 crafting_table/plank）；"scan <方块名>" 导出最近 5 处相对坐标 dx,dy,dz（支持 stone/cobble/log/ore/plank 等，结果走 mc_events）；"craft <name>" 是真合成（服务端权威、扣真材料）：crafting_table / stick 用背包 2×2 直合，wooden_pickaxe / stone_pickaxe 由服务端临时 3×3 工作台直合，无需在世界里放桌子；"tool" 是按准星方块自动换趁手工具（原木/木板→斧，石/矿→镐，土/沙→铲），"slot1"~"slot9" 直选快捷栏；"out" 是水中脱困意图：自动找最近干地并按 space+w 游上岸；"aim" 或 "aim <方块名>" 是瞄准意图：按坐标转到最近匹配方块中心（眼高≤4.5 格），到位后用准心射线验证，回 "aim <名> hit dx,dy,dz" 或 "blocked by <挡路方块>"，再配 mine 挖。挖草/树叶 mine3、挖原木/泥土 mine6、挖石头 mine8+（到点松手进度清零）；回执只有目标或背包真变了才记 "dug <原方块>"，不凭按键报成功。执行回执由 mc_events 取。',
+    '操控 MC 里她本人按键。seq 为字母序列，数字是秒数（默认 1 秒，最长 10 秒）：w/s/a/d 前后左右，space 跳/上浮，shift 潜行，r 疾跑，left/right 左右转视角，up/down 抬头/低头，use 右键交互，mine 左键挖掘/攻击，f 跟随玩家，x 停下。用 + 组合同时按住，如 "w+space3"（边游边前推）、"w+r2"。"hold <物品名>" 把任意物品从全背包换到手上（如 crafting_table/plank）；"scan <方块名>" 导出最近 5 处相对坐标 dx,dy,dz（支持 stone/cobble/log/ore/plank 等，结果走 mc_events）；"craft <name>" 是真合成（服务端权威、扣真材料）：crafting_table / stick / planks 用背包 2×2 直合，wooden_pickaxe / stone_pickaxe 由服务端临时 3×3 工作台直合，无需在世界里放桌子；"tool" 是按准星方块自动换趁手工具（原木/木板→斧，石/矿→镐，土/沙→铲），"slot1"~"slot9" 直选快捷栏；"out" 是水中脱困意图：自动找最近干地并按 space+w 游上岸；"aim" 或 "aim <方块名>" 是瞄准意图：按坐标转到最近匹配方块中心（眼高≤4.5 格），到位后用准心射线验证，回 "aim <名> hit dx,dy,dz" 或 "blocked by <挡路方块>"，再配 mine 挖。挖草/树叶 mine3、挖原木/泥土 mine6、挖石头 mine8+（到点松手进度清零）；回执只有目标或背包真变了才记 "dug <原方块>"，不凭按键报成功。执行回执由 mc_events 取。',
     { seq: { type: 'string', description: '按键序列，如 w2 a1 space 或 mine2' } },
     async args => {
       const seq = String(args.seq ?? '').trim()
@@ -114,7 +114,7 @@ export function apply(ctx, config = {}) {
       },
     },
     async execute(args, _exec) {
-      if (!cfg.enabled) return json({ error: '插件已停用' })
+      if (!cfg.enabled) return { error: '插件已停用' }
       try {
         const w = Math.max(64, Math.min(480, Number(args?.width) || 192))
         const [pic, state] = await Promise.all([
@@ -150,8 +150,8 @@ export function apply(ctx, config = {}) {
         } else {
           out.imageError = '宿主没有 attachments 服务'
         }
-        return json(out)
-      } catch (err) { return json({ error: String(err?.message ?? err) }) }
+        return out
+      } catch (err) { return { error: String(err?.message ?? err) } }
     },
   }))
 
