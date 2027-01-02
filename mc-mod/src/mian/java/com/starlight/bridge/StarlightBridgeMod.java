@@ -87,11 +87,16 @@ public class StarlightBridgeMod {
     private String seqStartAhead = "";
     private String seqStartBag = "";
     private boolean seqHasMine = false;
+    private boolean seqHasMove = false;
+    private int dugVerifyTicks = 0;
+    private String dugPending = "";
+    private String dugStartAhead = "";
+    private String dugStartBag = "";
     private int lastHp = -1;
 
     /** 音效事件：借 zork2 的思路，用声音诊断受伤原因/找怪，同名 1 秒节流。 */
     private static final Pattern SOUND_KEEP = Pattern.compile(
-        ".*(hurt|drown|fire|creeper|primed|explode|fall|splash|pickup|break|place|levelup|death|eat|drink).*");
+        ".*(hurt|drown|fire|creeper|primed|explode|fall|splash|pickup|break|place|levelup|death|(^|\\.)eat(\\.|$)|drink).*");
     private final Map<String, Long> soundSeen = new ConcurrentHashMap<>();
     private volatile String lastHurtSound = "";
     private volatile long lastHurtSoundAt = 0;
@@ -197,6 +202,15 @@ public class StarlightBridgeMod {
             ensureResumed(mc);
         }
 
+        if (dugVerifyTicks > 0 && --dugVerifyTicks == 0) {
+            String ahead = aheadBlock();
+            String bag = bagLine();
+            if (!ahead.equals(dugStartAhead) || !bag.equals(dugStartBag)) {
+                logEvent("dug " + dugPending);
+            }
+            dugPending = "";
+        }
+
         if (lookPending) {
             lookBase64 = captureLook(mc, lookWidth);
             lookPending = false;
@@ -248,11 +262,19 @@ public class StarlightBridgeMod {
                     String ahead = aheadBlock();
                     String bag = bagLine();
                     StringBuilder ev = new StringBuilder("done ").append(now).append(' ').append(ahead);
-                    if (now.equals(seqStartPos)) ev.append(" blocked");
-                    // 证据回读（借 dsh-mc-agent「报成功要有证据」）：目标或背包真变了才记 dug，
-                    // 不凭「按过左键」谎报成功；失败/未变则保留 blocked 诊断
-                    if (seqHasMine && (!ahead.equals(seqStartAhead) || !bag.equals(seqStartBag))) {
-                        ev.append(" dug ").append(seqStartAhead);
+                    // blocked 只对「含移动键却没挪窝」有意义；纯 mine/use/aim 不该靠坐标判 blocked
+                    if (seqHasMove && now.equals(seqStartPos)) ev.append(" blocked");
+                    // 证据回读（借 dsh-mc-agent「报成功要有证据」）：目标或背包真变了才记 dug。
+                    // 服务端方块更新常晚一拍，未检出时留 10 tick 延迟复查，不谎报也不漏报
+                    if (seqHasMine) {
+                        if (!ahead.equals(seqStartAhead) || !bag.equals(seqStartBag)) {
+                            ev.append(" dug ").append(seqStartAhead);
+                        } else {
+                            dugVerifyTicks = 10;
+                            dugPending = seqStartAhead;
+                            dugStartAhead = seqStartAhead;
+                            dugStartBag = seqStartBag;
+                        }
                     }
                     logEvent(ev.toString());
                 }
@@ -294,7 +316,7 @@ public class StarlightBridgeMod {
                     seqPendingReceipt = false;
                     String now = shortPos();
                     logEvent("done " + now + " " + aheadBlock()
-                        + (now.equals(seqStartPos) ? " blocked" : ""));
+                        + (seqHasMove && now.equals(seqStartPos) ? " blocked" : ""));
                 }
             }
         }
@@ -435,9 +457,14 @@ public class StarlightBridgeMod {
             // 时间预算（借 digMsFor「到点松手 = 进度清零」）：mine 少于 3 秒先给提示，不谎报
             int totalSec = 0;
             boolean hasMine = false;
+            boolean hasMove = false;
             for (Step s : steps) {
                 totalSec += s.ticks / TICKS_PER_SEC;
-                for (String k : s.keys) if (k.equals("mine")) hasMine = true;
+                for (String k : s.keys) {
+                    if (k.equals("mine")) hasMine = true;
+                    if (k.equals("w") || k.equals("s") || k.equals("a") || k.equals("d")
+                        || k.equals("space") || k.equals("shift") || k.equals("r") || k.equals("f")) hasMove = true;
+                }
             }
             stepQueue.addAll(steps);
             if (!seqPendingReceipt) {
@@ -445,6 +472,7 @@ public class StarlightBridgeMod {
                 seqStartAhead = aheadBlock();
                 seqStartBag = bagLine();
                 seqHasMine = hasMine;
+                seqHasMove = hasMove;
             }
             seqPendingReceipt = true;
             send(ex, 200, "ok " + steps.size() + (hasMine && totalSec < 3 ? " short-dig" : ""));
@@ -685,8 +713,14 @@ public class StarlightBridgeMod {
 
     /** 找最近匹配方块（水平半径 10、上下 [-4,+6]），与 scan 同源；aim 按坐标锁它。 */
     private BlockPos nearestBlock(PlayerEntity s, String want) {
+        return nearestBlock(s, want, 99999.0);
+    }
+
+    /** maxReach = 眼高到方块中心的最大 3D 距离；aim 只选 reach 内可达的目标，不再盲选最近的再报 far。 */
+    private BlockPos nearestBlock(PlayerEntity s, String want, double maxReach) {
         if (s == null) return null;
         int px = (int) Math.floor(s.getX()), py = (int) Math.floor(s.getY()), pz = (int) Math.floor(s.getZ());
+        net.minecraft.util.math.vector.Vector3d eye = s.getEyePosition(1.0f);
         BlockPos best = null;
         int bestD = 99999;
         for (int dx = -10; dx <= 10; dx++) {
@@ -694,10 +728,13 @@ public class StarlightBridgeMod {
                 int h2 = dx * dx + dz * dz;
                 if (h2 > 100) continue;
                 for (int dy = -4; dy <= 6; dy++) {
-                    String b = blockAt(new BlockPos(px + dx, py + dy, pz + dz));
-                    if (!matchScan(b, want)) continue;
+                    BlockPos p = new BlockPos(px + dx, py + dy, pz + dz);
+                    if (!matchScan(blockAt(p), want)) continue;
+                    double d3 = Math.hypot(Math.hypot(p.getX() + 0.5 - eye.x, p.getY() + 0.5 - eye.y),
+                        p.getZ() + 0.5 - eye.z);
+                    if (d3 > maxReach) continue;
                     int d = h2 + dy * dy;
-                    if (d < bestD) { bestD = d; best = new BlockPos(px + dx, py + dy, pz + dz); }
+                    if (d < bestD) { bestD = d; best = p; }
                     break;
                 }
             }
@@ -708,8 +745,8 @@ public class StarlightBridgeMod {
     private boolean startAim(String want) {
         PlayerEntity s = self();
         if (s == null) return false;
-        BlockPos target = nearestBlock(s, want);
-        if (target == null) return false;
+        BlockPos target = nearestBlock(s, want, 4.5);
+        if (target == null) { logEvent("aim far " + want + " (no target in reach)"); return false; }
         aimTarget = target;
         aimName = blockAt(target);
         aimWant = want;
@@ -728,15 +765,21 @@ public class StarlightBridgeMod {
         double dz = aimTarget.getZ() + 0.5 - eye.z;
         float wantYaw = (float) (Math.atan2(-dx, dz) * 57.29577951308232);
         float wantPitch = (float) (-Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)) * 57.29577951308232);
+        // 归一化 yRot：Java % 对负数保留负号，累积转过约 360° 后 +540 兜不住，
+        // dyaw 会算成几百度、clamp 成固定 ±6° 一直单向转，永远收不上目标
+        s.yRot = ((s.yRot + 180f) % 360f + 360f) % 360f - 180f;
         float dyaw = ((wantYaw - s.yRot + 540f) % 360f) - 180f;
         float dpitch = wantPitch - s.xRot;
         s.yRot += Math.max(-6f, Math.min(6f, dyaw));
         s.xRot += Math.max(-6f, Math.min(6f, dpitch));
+        if (aimTicks % 20 == 0) {
+            logEvent("aim step yaw=" + fmt(s.yRot) + " want=" + fmt(wantYaw) + " d=" + fmt(dyaw));
+        }
         double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if ((Math.abs(dyaw) < 1.5f && Math.abs(dpitch) < 1.5f) || dist > 4.5) {
             net.minecraft.util.math.BlockRayTraceResult hit = aheadHit();
             String msg;
-            if (dist > 4.5) msg = "aim far " + aimName;
+            if (dist > 4.5) msg = "aim far " + aimName + " " + fmt(dist);
             else if (hit != null && matchScan(blockAt(hit.getBlockPos()), aimWant))
                 msg = "aim " + aimWant + " hit " + relCoords(s, hit.getBlockPos());
             else msg = "aim " + aimWant + " blocked by " + aheadBlock();
@@ -836,6 +879,10 @@ public class StarlightBridgeMod {
         Map<Integer, String> recipe;
         boolean bench;
         switch (what) {
+            case "planks":
+                bench = false; recipe = new LinkedHashMap<>();
+                recipe.put(0, "log"); // 1 原木 → 4 木板，2×2 背包直合
+                break;
             case "crafting_table":
                 bench = false; recipe = new LinkedHashMap<>();
                 recipe.put(0, "plank"); recipe.put(1, "plank"); recipe.put(2, "plank"); recipe.put(3, "plank");
@@ -915,7 +962,7 @@ public class StarlightBridgeMod {
         for (int i = 0; i < s.inventory.getContainerSize(); i++) {
             ItemStack st = s.inventory.getItem(i);
             if (st.isEmpty() || st.getItem().getRegistryName() == null) continue;
-            if (st.getItem().getRegistryName().getPath().equals(name)) n += st.getCount();
+            if (craftMatch(st.getItem().getRegistryName().getPath(), name)) n += st.getCount();
         }
         return n;
     }
@@ -946,7 +993,8 @@ public class StarlightBridgeMod {
     }
 
     private boolean craftMatch(String path, String want) {
-        if (want.equals("plank")) return path.endsWith("_planks");
+        if (want.equals("plank") || want.equals("planks")) return path.endsWith("_planks");
+        if (want.equals("log")) return path.endsWith("_log");
         return path.equals(want);
     }
 
@@ -1006,13 +1054,18 @@ public class StarlightBridgeMod {
         logEvent("tool " + path + " slot" + (to + 1) + " for " + target);
     }
 
-    /** 公开 PlayerController API 直驱挖掘：startDestroyBlock 内部每 tick 推进 continueDestroyBlock，
-     *  不依赖 consumeClick / hitResult / isMouseGrabbed，后台失焦照样挖。 */
+    /** 公开 PlayerController API 直驱挖掘：只在 !isDestroying 时 startDestroyBlock 一次，
+     *  之后每 tick 调 continueDestroyBlock 推进进度。
+     *  1.16.5 的 startDestroyBlock 每次调用都会把 destroyProgress 清零，反复调会退化成点按。 */
     private void driveMining(Minecraft mc) {
         if (mc.gameMode == null || mc.player == null) return;
         net.minecraft.util.math.BlockRayTraceResult hit = aheadHit();
-        if (hit == null) return;
-        mc.gameMode.startDestroyBlock(hit.getBlockPos(), hit.getDirection());
+        if (hit == null) { mc.gameMode.stopDestroyBlock(); return; }
+        if (!mc.gameMode.isDestroying()) {
+            mc.gameMode.startDestroyBlock(hit.getBlockPos(), hit.getDirection());
+        } else {
+            mc.gameMode.continueDestroyBlock(hit.getBlockPos(), hit.getDirection());
+        }
         mc.player.swing(net.minecraft.util.Hand.MAIN_HAND);
     }
 
